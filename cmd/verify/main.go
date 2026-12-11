@@ -142,7 +142,7 @@ type server struct {
 }
 
 // start builds ./cmd/server into a temporary binary, starts it on a free
-// port and waits until /health answers. It starts the binary, never `go run`:
+// port and waits until /healthz answers. It starts the binary, never `go run`:
 // `go run` is a parent process that does not pass a signal on to the server.
 func start(ctx context.Context) (*server, error) {
 	dir, err := os.MkdirTemp("", "verify-")
@@ -183,10 +183,10 @@ func start(ctx context.Context) (*server, error) {
 		select {
 		case err := <-srv.done:
 			_ = os.RemoveAll(dir)
-			return nil, fmt.Errorf("the server exited before it answered /health (%w). Its last lines:\n%s", err, tail(output.String(), 5))
+			return nil, fmt.Errorf("the server exited before it answered /healthz (%w). Its last lines:\n%s", err, tail(output.String(), 5))
 		case <-deadline:
 			srv.stop()
-			return nil, fmt.Errorf("the server did not answer /health within 10s. Its last lines:\n%s", tail(output.String(), 5))
+			return nil, fmt.Errorf("the server did not answer /healthz within 10s. Its last lines:\n%s", tail(output.String(), 5))
 		default:
 		}
 		if healthy(ctx, client, srv.base) {
@@ -205,7 +205,7 @@ func newClient(timeout time.Duration) *http.Client {
 }
 
 func healthy(ctx context.Context, client *http.Client, base string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/healthz", nil)
 	if err != nil {
 		return false
 	}
