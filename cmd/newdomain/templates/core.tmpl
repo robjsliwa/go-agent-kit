@@ -250,6 +250,8 @@ func TestService_CreateGetAndDelete(t *testing.T) {
   "steps": [
     {"name": "create", "method": "POST", "path": "/{{.Domain}}", "body": {},
      "status": 201, "expect": {"status": "{{.InitialState.Name}}"}, "capture": {"id": "id"}},
+    {"name": "listed", "method": "GET", "path": "/{{.Domain}}", "status": 200,
+     "includes": {"items": {"status": "{{.InitialState.Name}}"}}},
     {"name": "read back", "method": "GET", "path": "/{{.Domain}}/{id}", "status": 200},
     {"name": "delete", "method": "DELETE", "path": "/{{.Domain}}/{id}", "status": 204},
     {"name": "gone", "method": "GET", "path": "/{{.Domain}}/{id}", "status": 404},

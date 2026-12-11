@@ -46,8 +46,8 @@ func TestScaffoldCreatesFormattedHexagonalSlice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read scenario.json: %v", err)
 	}
-	if !json.Valid(scenario) || !strings.Contains(string(scenario), `"path": "/deliveries/{id}"`) || !strings.Contains(string(scenario), `"status": "queued"`) {
-		t.Fatalf("expected a JSON scenario for /deliveries starting in state queued:\n%s", scenario)
+	if !json.Valid(scenario) || !strings.Contains(string(scenario), `"path": "/deliveries/{id}"`) || !strings.Contains(string(scenario), `"status": "queued"`) || !strings.Contains(string(scenario), `"includes": {"items": {"status": "queued"}}`) {
+		t.Fatalf("expected a JSON scenario for /deliveries that starts in state queued and requires the list to include it:\n%s", scenario)
 	}
 
 	domainSrc, err := os.ReadFile(filepath.Join(root, "internal", "deliveries", "domain.go"))
