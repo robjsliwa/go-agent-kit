@@ -1,0 +1,204 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+var validDomainName = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+
+func main() {
+	root := flag.String("root", ".", "repository root containing go.mod")
+	checkOnly := flag.Bool("check", false, "verify internal/routes_gen.go is fresh without writing")
+	flag.Parse()
+
+	if err := run(*root, *checkOnly); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "genroutes: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(root string, checkOnly bool) error {
+	modPath, err := readModulePath(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return err
+	}
+
+	domains, err := discoverDomains(filepath.Join(root, "internal"))
+	if err != nil {
+		return err
+	}
+	if len(domains) == 0 {
+		return errors.New("no domain slices found under internal/; run 'go run ./tools/newdomain <name>' to create one")
+	}
+
+	out, err := renderRoutes(modPath, domains)
+	if err != nil {
+		return err
+	}
+
+	target := filepath.Join(root, "internal", "routes_gen.go")
+	if checkOnly {
+		want, err := os.ReadFile(target)
+		if err != nil {
+			return fmt.Errorf("read %s: %w (run 'make generate' to write internal/routes_gen.go)", target, err)
+		}
+		if !bytes.Equal(want, out) {
+			return errors.New("internal/routes_gen.go is out of date with internal/* domains; run 'make generate' and stage internal/routes_gen.go and docs/openapi.yaml")
+		}
+		return nil
+	}
+
+	return os.WriteFile(target, out, 0o644)
+}
+
+func readModulePath(goModPath string) (string, error) {
+	data, err := os.ReadFile(goModPath)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", goModPath, err)
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "module "); ok {
+			mod := strings.TrimSpace(rest)
+			if mod != "" {
+				return mod, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no module directive found in %s", goModPath)
+}
+
+func discoverDomains(internalDir string) ([]string, error) {
+	entries, err := os.ReadDir(internalDir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", internalDir, err)
+	}
+
+	var domains []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == "platform" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			continue
+		}
+		if !validDomainName.MatchString(name) {
+			return nil, fmt.Errorf("domain directory internal/%s must use lowercase ASCII letters and digits", name)
+		}
+		if err := validateDomain(filepath.Join(internalDir, name), name); err != nil {
+			return nil, err
+		}
+		domains = append(domains, name)
+	}
+	return domains, nil
+}
+
+func validateDomain(dir, name string) error {
+	domainFile := filepath.Join(dir, "domain.go")
+	if _, err := os.Stat(domainFile); err != nil {
+		return fmt.Errorf("internal/%s/domain.go is missing: run 'go run ./tools/newdomain %s' to scaffold a complete hexagonal domain slice", name, name)
+	}
+
+	if ok, err := dirExportsFunc(dir, "NewService"); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("internal/%s must export func NewService(repo, tracer, meter): run 'go run ./tools/newdomain %s' or export NewService in internal/%s/service.go", name, name, name)
+	}
+
+	if ok, err := dirExportsFunc(filepath.Join(dir, "store"), "NewMemory"); err != nil {
+		return fmt.Errorf("internal/%s/store is missing or unreadable: run 'go run ./tools/newdomain %s' (%w)", name, name, err)
+	} else if !ok {
+		return fmt.Errorf("internal/%s/store must export func NewMemory(): run 'go run ./tools/newdomain %s' or export NewMemory in internal/%s/store", name, name, name)
+	}
+
+	if ok, err := dirExportsFunc(filepath.Join(dir, "http"), "Register"); err != nil {
+		return fmt.Errorf("internal/%s/http is missing or unreadable: run 'go run ./tools/newdomain %s' (%w)", name, name, err)
+	} else if !ok {
+		return fmt.Errorf("internal/%s/http must export func Register(svc *%s.Service) func(huma.API): run 'go run ./tools/newdomain %s' or export Register in internal/%s/http", name, name, name, name)
+	}
+
+	return nil
+}
+
+func dirExportsFunc(dir, fnName string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if ok && fn.Recv == nil && fn.Name.Name == fnName {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func renderRoutes(modPath string, domains []string) ([]byte, error) {
+	var b strings.Builder
+	b.WriteString("// Code generated by tools/genroutes; DO NOT EDIT.\n\n")
+	b.WriteString("package internal\n\n")
+	b.WriteString("import (\n")
+	b.WriteString("\t\"fmt\"\n\n")
+	b.WriteString("\t\"go.opentelemetry.io/otel/metric\"\n")
+	b.WriteString("\t\"go.opentelemetry.io/otel/trace\"\n\n")
+	for _, d := range domains {
+		fmt.Fprintf(&b, "\t%q\n", modPath+"/internal/"+d)
+		fmt.Fprintf(&b, "\t%shttp %q\n", d, modPath+"/internal/"+d+"/http")
+		fmt.Fprintf(&b, "\t%sstore %q\n", d, modPath+"/internal/"+d+"/store")
+	}
+	fmt.Fprintf(&b, "\t%q\n", modPath+"/internal/platform/httpapi")
+	b.WriteString(")\n\n")
+	b.WriteString("//go:generate go run ../tools/genroutes -root ..\n\n")
+	b.WriteString("// NewRegistrars wires every domain slice's default store, OTel service, and Huma registrar.\n")
+	b.WriteString("func NewRegistrars(tracer trace.Tracer, meter metric.Meter) ([]httpapi.Registrar, error) {\n")
+	for _, d := range domains {
+		fmt.Fprintf(&b, "\t%sSvc, err := %s.NewService(%sstore.NewMemory(), tracer, meter)\n", d, d, d)
+		b.WriteString("\tif err != nil {\n")
+		fmt.Fprintf(&b, "\t\treturn nil, fmt.Errorf(%q, err)\n", d+" service: %w")
+		b.WriteString("\t}\n")
+	}
+	b.WriteString("\treturn []httpapi.Registrar{\n")
+	for _, d := range domains {
+		fmt.Fprintf(&b, "\t\t%shttp.Register(%sSvc),\n", d, d)
+	}
+	b.WriteString("\t}, nil\n")
+	b.WriteString("}\n\n")
+	b.WriteString("// SchemaRegistrars returns nil-service Huma registrars for OpenAPI generation and freshness checks.\n")
+	b.WriteString("func SchemaRegistrars() []httpapi.Registrar {\n")
+	b.WriteString("\treturn []httpapi.Registrar{\n")
+	for _, d := range domains {
+		fmt.Fprintf(&b, "\t\t%shttp.Register(nil),\n", d)
+	}
+	b.WriteString("\t}\n")
+	b.WriteString("}\n")
+
+	formatted, err := format.Source([]byte(b.String()))
+	if err != nil {
+		return nil, fmt.Errorf("format generated routes: %w", err)
+	}
+	return formatted, nil
+}

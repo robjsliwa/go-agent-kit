@@ -1,0 +1,259 @@
+{{define "domain.go"}}package {{.Domain}}
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var ErrNotFound = errors.New("{{.Singular}} not found")
+
+// State represents the lifecycle state of {{.PascalSingular}} entities.
+// Every type switch on State must handle every variant without a default branch;
+// add the missing state case rather than a default.
+//
+//sumtype:decl
+type State interface {
+	is{{.PascalSingular}}State()
+}
+{{range .States}}
+type {{.Pascal}} struct{}
+
+func ({{.Pascal}}) is{{$.PascalSingular}}State() {}
+{{end}}
+// DescribeState maps the closed State sum type onto its wire status name so all
+// exhaustive switches stay inside internal/{{.Domain}} (checked by gochecksumtype).
+func DescribeState(s State) string {
+	switch s.(type) {
+{{- range .States}}
+	case {{.Pascal}}:
+		return "{{.Name}}"
+{{- end}}
+	}
+	return ""
+}
+
+// {{.PascalSingular}} is the structural domain entity owned by internal/{{.Domain}}.
+// Add domain-specific fields and state payloads here before wiring adapters.
+type {{.PascalSingular}} struct {
+	ID        string
+	State     State
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Repository is the persistence port consumed by Service and implemented by
+// adapter packages such as internal/{{.Domain}}/store.
+type Repository interface {
+	List(ctx context.Context) ([]*{{.PascalSingular}}, error)
+	Get(ctx context.Context, id string) (*{{.PascalSingular}}, error)
+	Create(ctx context.Context, entity *{{.PascalSingular}}) error
+	Update(ctx context.Context, entity *{{.PascalSingular}}) error
+	Delete(ctx context.Context, id string) error
+}
+
+// CreateParams carries domain inputs for creating a new {{.PascalSingular}}.
+type CreateParams struct{}
+{{end}}
+
+{{define "service.go"}}package {{.Domain}}
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// Service holds the domain use cases for {{.Domain}}.
+type Service struct {
+	repo   Repository
+	tracer trace.Tracer
+	ops    metric.Int64Counter
+}
+
+func NewService(repo Repository, tracer trace.Tracer, meter metric.Meter) (*Service, error) {
+	ops, err := meter.Int64Counter("{{.Domain}}.operations",
+		metric.WithDescription("Total number of {{.Singular}} repository operations"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create {{.Domain}}.operations counter: %w", err)
+	}
+	return &Service{repo: repo, tracer: tracer, ops: ops}, nil
+}
+
+func (s *Service) List(ctx context.Context) ([]*{{.PascalSingular}}, error) {
+	ctx, span := s.tracer.Start(ctx, "{{.Domain}}.List")
+	defer span.End()
+
+	list, err := s.repo.List(ctx)
+	s.ops.Add(ctx, 1, metric.WithAttributes(attribute.String("op", "list"), attribute.Bool("error", err != nil)))
+	return list, err
+}
+
+func (s *Service) Get(ctx context.Context, id string) (*{{.PascalSingular}}, error) {
+	ctx, span := s.tracer.Start(ctx, "{{.Domain}}.Get")
+	defer span.End()
+
+	entity, err := s.repo.Get(ctx, id)
+	s.ops.Add(ctx, 1, metric.WithAttributes(attribute.String("op", "get"), attribute.Bool("error", err != nil)))
+	return entity, err
+}
+
+func (s *Service) Create(ctx context.Context, _ CreateParams) (*{{.PascalSingular}}, error) {
+	ctx, span := s.tracer.Start(ctx, "{{.Domain}}.Create")
+	defer span.End()
+
+	now := time.Now().UTC()
+	entity := &{{.PascalSingular}}{
+		ID:        generateID(),
+		State:     {{.InitialState.Pascal}}{},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+
+	err := s.repo.Create(ctx, entity)
+	s.ops.Add(ctx, 1, metric.WithAttributes(attribute.String("op", "create"), attribute.Bool("error", err != nil)))
+	if err != nil {
+		return nil, err
+	}
+	return entity, nil
+}
+
+func (s *Service) Delete(ctx context.Context, id string) error {
+	ctx, span := s.tracer.Start(ctx, "{{.Domain}}.Delete")
+	defer span.End()
+
+	err := s.repo.Delete(ctx, id)
+	s.ops.Add(ctx, 1, metric.WithAttributes(attribute.String("op", "delete"), attribute.Bool("error", err != nil)))
+	return err
+}
+
+func generateID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+{{end}}
+
+{{define "service_test.go"}}package {{.Domain}}
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	mnoop "go.opentelemetry.io/otel/metric/noop"
+	tnoop "go.opentelemetry.io/otel/trace/noop"
+)
+
+type fakeRepo struct {
+	data map[string]*{{.PascalSingular}}
+}
+
+func newFakeRepo() *fakeRepo {
+	return &fakeRepo{data: make(map[string]*{{.PascalSingular}})}
+}
+
+func (f *fakeRepo) List(_ context.Context) ([]*{{.PascalSingular}}, error) {
+	out := make([]*{{.PascalSingular}}, 0, len(f.data))
+	for _, it := range f.data {
+		cp := *it
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) Get(_ context.Context, id string) (*{{.PascalSingular}}, error) {
+	it, ok := f.data[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *it
+	return &cp, nil
+}
+
+func (f *fakeRepo) Create(_ context.Context, entity *{{.PascalSingular}}) error {
+	cp := *entity
+	f.data[entity.ID] = &cp
+	return nil
+}
+
+func (f *fakeRepo) Update(_ context.Context, entity *{{.PascalSingular}}) error {
+	if _, ok := f.data[entity.ID]; !ok {
+		return ErrNotFound
+	}
+	cp := *entity
+	f.data[entity.ID] = &cp
+	return nil
+}
+
+func (f *fakeRepo) Delete(_ context.Context, id string) error {
+	if _, ok := f.data[id]; !ok {
+		return ErrNotFound
+	}
+	delete(f.data, id)
+	return nil
+}
+
+func newTestService(t *testing.T) *Service {
+	t.Helper()
+	svc, err := NewService(
+		newFakeRepo(),
+		tnoop.NewTracerProvider().Tracer("test"),
+		mnoop.NewMeterProvider().Meter("test"),
+	)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	return svc
+}
+
+func TestService_CreateGetAndDelete(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestService(t)
+
+	created, err := svc.Create(ctx, CreateParams{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := DescribeState(created.State); got != "{{.InitialState.Name}}" {
+		t.Fatalf("initial state = %q, want %q", got, "{{.InitialState.Name}}")
+	}
+
+	fetched, err := svc.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if fetched.ID != created.ID {
+		t.Fatalf("Get ID = %q, want %q", fetched.ID, created.ID)
+	}
+
+	if err := svc.Delete(ctx, created.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := svc.Get(ctx, created.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get deleted: want ErrNotFound, got %v", err)
+	}
+}
+{{end}}
+{{define "scenario.json"}}{
+  "name": "{{.Domain}}: one {{.Singular}} from create to gone",
+  "steps": [
+    {"name": "create", "method": "POST", "path": "/{{.Domain}}", "body": {},
+     "status": 201, "expect": {"status": "{{.InitialState.Name}}"}, "capture": {"id": "id"}},
+    {"name": "read back", "method": "GET", "path": "/{{.Domain}}/{id}", "status": 200},
+    {"name": "delete", "method": "DELETE", "path": "/{{.Domain}}/{id}", "status": 204},
+    {"name": "gone", "method": "GET", "path": "/{{.Domain}}/{id}", "status": 404},
+    {"name": "empty list", "method": "GET", "path": "/{{.Domain}}", "status": 200, "expect": {"items": []}}
+  ]
+}
+{{end}}
