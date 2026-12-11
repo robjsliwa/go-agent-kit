@@ -1,9 +1,9 @@
 // Command verify builds the real server, starts it on a free port, sends it
 // each domain's scenario (internal/<domain>/scenario.json) and stops it.
 //
-//	go run ./tools/verify                                # every scenario
-//	go run ./tools/verify internal/items/scenario.json   # one scenario
-//	go run ./tools/verify -v                             # also print the service's log lines for every step
+//	go tool verify                                # every scenario
+//	go tool verify internal/items/scenario.json   # one scenario
+//	go tool verify -v                             # also print the service's log lines for every step
 //
 // A failed step prints what was expected, what came back, and the lines the
 // service logged for that one request, found by the trace id the step sent.
@@ -101,7 +101,7 @@ func run(ctx context.Context, out io.Writer, files []string, verbose bool) error
 	exit := srv.stop()
 	_, _ = fmt.Fprintf(out, "verify: %d run, %d failed; server stopped (exit %d)\n", steps, failed, exit)
 	if failed > 0 {
-		return errors.New("a step failed against the real server. `go run ./tools/verify -v` prints the service's lines uncut. Fix the service; if the behaviour changed on purpose, change the step in scenario.json and say so in your report")
+		return errors.New("a step failed against the real server. `go tool verify -v` prints the service's lines uncut. Fix the service; if the behaviour changed on purpose, change the step in scenario.json and say so in your report")
 	}
 	if exit != 0 {
 		return fmt.Errorf("every step passed, but the server did not stop cleanly on SIGTERM (exit %d). Its last lines:\n%s", exit, tail(srv.output.String(), 5))

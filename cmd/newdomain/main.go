@@ -63,7 +63,7 @@ func main() {
 	flag.Parse()
 
 	if flag.NArg() != 1 {
-		_, _ = fmt.Fprintln(os.Stderr, "usage: go run ./tools/newdomain [-root dir] [-singular noun] [-states s1,s2,...] <plural-domain>")
+		_, _ = fmt.Fprintln(os.Stderr, "usage: go tool newdomain [-root dir] [-singular noun] [-states s1,s2,...] <plural-domain>")
 		os.Exit(1)
 	}
 
