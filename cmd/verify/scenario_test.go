@@ -135,3 +135,43 @@ func TestLinesForPicksOneRequest(t *testing.T) {
 		t.Errorf("an empty trace id matched %d lines", len(lines))
 	}
 }
+
+func TestWriteStepPrintsTheAnswerWhenVerbose(t *testing.T) {
+	st := Step{Name: "listed", Method: "GET", Path: "/items", Status: 200}
+	passed := Result{Step: st, Status: 200, Body: `{"items":[{"name":"kettle"}]}`}
+	for _, tc := range []struct {
+		name    string
+		res     Result
+		verbose bool
+		want    []string
+		not     []string
+	}{
+		{"a passing step, not verbose, is one line", passed, false,
+			[]string{"  ok   listed           GET    /items -> 200\n"}, []string{"answer:"}},
+		{"a passing step, verbose, shows the body", passed, true,
+			[]string{"  ok   listed", `       answer: {"items":[{"name":"kettle"}]}`}, nil},
+		{"a passing step with no body, verbose, says so", Result{Step: st, Status: 204}, true,
+			[]string{"       answer: (no body)"}, nil},
+		{"a failed step shows what differed and the body either way",
+			Result{Step: st, Status: 500, Body: "boom", Problem: "status 500, want 200"}, false,
+			[]string{"  FAIL listed", "       status 500, want 200", "       answer: boom"}, nil},
+		{"a failed step with no body does not claim one",
+			Result{Step: st, Status: 500, Problem: "status 500, want 200"}, true,
+			[]string{"  FAIL listed"}, []string{"answer:"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			writeStep(&out, st, tc.res, tc.verbose)
+			for _, w := range tc.want {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("output lacks %q:\n%s", w, out.String())
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(out.String(), n) {
+					t.Errorf("output has %q and should not:\n%s", n, out.String())
+				}
+			}
+		})
+	}
+}

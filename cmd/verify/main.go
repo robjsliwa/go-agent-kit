@@ -28,7 +28,7 @@ import (
 )
 
 func main() {
-	verbose := flag.Bool("v", false, "print the service's log lines for every step, not only a failed one")
+	verbose := flag.Bool("v", false, "for every step, not only a failed one, print the answer's body and the service's log lines")
 	flag.Parse()
 	if err := run(context.Background(), os.Stdout, flag.Args(), *verbose); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "verify:", err)
@@ -74,17 +74,9 @@ func run(ctx context.Context, out io.Writer, files []string, verbose bool) error
 		for n, st := range sc.Steps {
 			res := runStep(ctx, client, srv.base, st, vars)
 			steps++
-			mark := "ok  "
-			if res.Problem != "" {
-				mark = "FAIL"
-			}
-			_, _ = fmt.Fprintf(out, "  %s %-16s %-6s %s -> %d\n", mark, st.Name, st.Method, st.Path, res.Status)
+			writeStep(out, st, res, verbose)
 			if res.Problem != "" {
 				failed++
-				_, _ = fmt.Fprintf(out, "       %s\n", res.Problem)
-				if res.Body != "" {
-					_, _ = fmt.Fprintf(out, "       answer: %s\n", res.Body)
-				}
 			}
 			if res.Problem != "" || verbose {
 				printLines(out, srv, res.TraceID, verbose)
@@ -107,6 +99,29 @@ func run(ctx context.Context, out io.Writer, files []string, verbose bool) error
 		return fmt.Errorf("every step passed, but the server did not stop cleanly on SIGTERM (exit %d). Its last lines:\n%s", exit, tail(srv.output.String(), 5))
 	}
 	return nil
+}
+
+// writeStep prints one step's line: ok or FAIL, its name, the request and the
+// status. A failed step is followed by what differed and the answer's body. With
+// verbose, a passing step's body is printed too, so that a saved run shows what
+// the service answered and not only that the step's expectations held.
+func writeStep(out io.Writer, st Step, res Result, verbose bool) {
+	mark := "ok  "
+	if res.Problem != "" {
+		mark = "FAIL"
+	}
+	_, _ = fmt.Fprintf(out, "  %s %-16s %-6s %s -> %d\n", mark, st.Name, st.Method, st.Path, res.Status)
+	if res.Problem != "" {
+		_, _ = fmt.Fprintf(out, "       %s\n", res.Problem)
+	}
+	switch {
+	case res.Body != "":
+		if res.Problem != "" || verbose {
+			_, _ = fmt.Fprintf(out, "       answer: %s\n", res.Body)
+		}
+	case verbose && res.Problem == "":
+		_, _ = fmt.Fprintln(out, "       answer: (no body)")
+	}
 }
 
 // printLines prints the lines the service logged for one request. The
